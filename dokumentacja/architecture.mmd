@@ -1,0 +1,59 @@
+flowchart TB
+    subgraph EXT["Strefa Zewnetrzna (Internet / TLS 1.2+)"]
+        CLIENT["Klient HTTP / System zewnetrzny"]
+        ATTACKER["Nieautoryzowany klient\n(brak tokenu / bezposredni GET Blob)"]
+    end
+
+    subgraph ENTRA["Tozsamosc i Kontrola Dostepu"]
+        AAD["Microsoft Entra ID\n(Easy Auth v2 + App Role: Document.Ingest)"]
+        MI["System-Assigned Managed Identity\n(Tozsamosc Function App)"]
+    end
+
+    subgraph FUNC["Azure Function App (Linux Consumption Y1, Python 3.11, HTTPS-only)"]
+        F1["1. http_ingest_document\nPOST /api/documents\nAuthLevel.FUNCTION + Entra/Key"]
+        F2["2. blob_scan_document\nBlob Trigger\nSkaner bezpieczenstwa (MZ/ELF/XSS/SQLi)"]
+        F3["3. queue_audit_processor\nQueue Trigger\nWeryfikacja HMAC-SHA256 + Audyt"]
+        F4["4. http_health\nGET /api/health\nTest polaczenia z Key Vault"]
+    end
+
+    subgraph KV["Azure Key Vault (RBAC Authorization, Soft-Delete)"]
+        SEC1["Sekret: document-signing-key"]
+        SEC2["Sekret: api-client-key"]
+    end
+
+    subgraph ST["Azure Storage Account (allowBlobPublicAccess=false, allowSharedKeyAccess=false)"]
+        B1["Blob: incoming-documents"]
+        B2["Blob: verified-documents"]
+        B3["Blob: quarantine-documents"]
+        B4["Blob: audit-logs"]
+        Q1["Queue: document-processing"]
+        Q2["Queue: document-processing-poison"]
+    end
+
+    subgraph MON["Centralne Logowanie i Monitoring"]
+        AI["Application Insights\n(OpenTelemetry + customDimensions)"]
+        LAW["Log Analytics Workspace\n(KQL + AuditEvent z Key Vault)"]
+    end
+
+    CLIENT -->|"HTTPS + Function Key + Entra ID / X-Api-Key"| AAD
+    AAD -->|"X-MS-CLIENT-PRINCIPAL (rola Document.Ingest)"| F1
+    CLIENT -->|"HTTPS GET /api/health"| F4
+    ATTACKER -.->|"401 Unauthorized"| F1
+    ATTACKER -.->|"403 PublicAccessNotPermitted"| B1
+
+    F1 -->|"Zapis pliku (RBAC)"| B1
+    F1 -->|"Podpisany komunikat HMAC"| Q1
+    B1 -->|"Blob Trigger"| F2
+    F2 -->|"Plik bezpieczny"| B2
+    F2 -->|"Plik podejrzany (MZ/XSS)"| B3
+    Q1 -->|"Queue Trigger"| F3
+    F3 -->|"Poprawny HMAC -> Audyt JSON"| B4
+    F3 -.->|"Bledny HMAC/JSON (po 3 probach)"| Q2
+
+    F1 & F3 & F4 -->|"Managed Identity"| MI
+    MI -->|"RBAC: Key Vault Secrets User"| KV
+    MI -->|"RBAC: Storage Blob Data Owner\n+ Storage Queue Data Contributor"| ST
+
+    F1 & F2 & F3 & F4 -->|"Logi JSON (bez sekretow) + correlation_id"| AI
+    AI --> LAW
+    KV -->|"Diagnostic Settings: AuditEvent"| LAW

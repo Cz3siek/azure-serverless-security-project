@@ -1,0 +1,12 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage__accountName": "<STORAGE_ACCOUNT_NAME>",
+    "FUNCTIONS_WORKER_RUNTIME": "python",
+    "KEY_VAULT_URI": "https://<KEY_VAULT_NAME>.vault.azure.net/",
+    "STORAGE_ACCOUNT_NAME": "<STORAGE_ACCOUNT_NAME>",
+    "APPLICATIONINSIGHTS_CONNECTION_STRING": "<SET_IN_AZURE_PORTAL_OR_BICEP>",
+    "ENFORCE_ENTRA_ROLES": "true",
+    "REQUIRED_APP_ROLE": "Document.Ingest"
+  }
+}

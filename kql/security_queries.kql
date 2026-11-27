@@ -1,0 +1,58 @@
+// =============================================================================
+// KQL Security Monitoring Queries - Azure Application Insights & Log Analytics
+// Project: Secure Serverless Document Pipeline (Azure Functions - Topic 6)
+// =============================================================================
+
+// 1. Unauthorized / Forbidden HTTP calls (HTTP 401 & 403) in 5-minute buckets
+requests
+| where timestamp > ago(24h)
+| where resultCode in ("401", "403")
+| summarize FailedAuthCount = count() by resultCode, name, bin(timestamp, 5m)
+| order by timestamp desc
+
+// 2. Application-level security events emitted by SecurityTelemetry (customDimensions)
+traces
+| where timestamp > ago(24h)
+| extend eventType = tostring(customDimensions.event_type),
+         corrId    = tostring(customDimensions.correlation_id),
+         sev       = tostring(customDimensions.severity)
+| where eventType in (
+    "auth.failed",
+    "auth.forbidden",
+    "input.validation_failed",
+    "blob.quarantined",
+    "queue.signature_invalid",
+    "storage.access_denied",
+    "keyvault.access_denied"
+  )
+| project timestamp, sev, eventType, corrId, message
+| order by timestamp desc
+
+// 3. Quarantined files alert query (suspicious executable / XSS / SQLi uploads)
+traces
+| where timestamp > ago(24h)
+| extend eventType = tostring(customDimensions.event_type)
+| where eventType == "blob.quarantined"
+| summarize QuarantinedCount = count() by bin(timestamp, 10m)
+
+// 4. Queue tamper / poison queue failure tracking
+exceptions
+| where timestamp > ago(24h)
+| summarize ExceptionCount = count() by type, outerMessage, bin(timestamp, 10m)
+| order by timestamp desc
+
+// 5. Key Vault RBAC access audit (Log Analytics table: AzureDiagnostics)
+AzureDiagnostics
+| where TimeGenerated > ago(24h)
+| where ResourceProvider == "MICROSOFT.KEYVAULT"
+| where OperationName in ("SecretGet", "SecretList")
+| project TimeGenerated, OperationName, ResultType, httpStatusCode_d, CallerIPAddress, identity_claim_oid_g
+| order by TimeGenerated desc
+
+// 6. End-to-end correlation trace for a single document request
+let targetCorrelationId = "corr-t01-entra";
+union requests, traces, dependencies, exceptions
+| where tostring(customDimensions.correlation_id) == targetCorrelationId
+   or message contains targetCorrelationId
+| project timestamp, itemType, severityLevel, message, resultCode
+| order by timestamp asc

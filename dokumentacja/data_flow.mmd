@@ -1,0 +1,46 @@
+sequenceDiagram
+    autonumber
+    participant C as Klient (HTTPS)
+    participant E as Microsoft Entra ID / Function Auth
+    participant H as http_ingest_document
+    participant KV as Azure Key Vault (MI)
+    participant ST as Azure Storage (Blob + Queue)
+    participant BS as blob_scan_document
+    participant QA as queue_audit_processor
+    participant AI as Application Insights
+
+    C->>E: POST /api/documents (JSON + Token/Key)
+    alt Brak lub bledny token / brak roli Document.Ingest
+        E-->>H: Odrzucenie lub brak roli
+        H->>AI: WARNING auth.failed / auth.forbidden (bez sekretow)
+        H-->>C: 401 Unauthorized / 403 Forbidden
+    else Poprawna autoryzacja
+        H->>H: Walidacja Pydantic (nazwa, rozszerzenie, rozmiar, Base64)
+        H->>KV: GetSecret(document-signing-key) przez Managed Identity
+        KV-->>H: Klucz HMAC (cache TTL 300s)
+        H->>ST: Upload blob -> incoming-documents/{id}/{filename}
+        H->>ST: Enqueue HMAC-SHA256 message -> document-processing
+        H->>AI: INFO document.ingested (correlation_id)
+        H-->>C: 201 Created (document_id, sha256, correlation_id)
+    end
+
+    ST->>BS: Blob Trigger (incoming-documents/{name})
+    BS->>BS: Skan magic bytes (MZ/ELF) + wzorce XSS/SQLi
+    alt Plik bezpieczny
+        BS->>ST: Przenies do verified-documents
+        BS->>AI: INFO blob.verified
+    else Plik podejrzany
+        BS->>ST: Przenies do quarantine-documents
+        BS->>AI: WARNING blob.quarantined (findings)
+    end
+
+    ST->>QA: Queue Trigger (document-processing)
+    QA->>KV: GetSecret(document-signing-key) przez Managed Identity
+    QA->>QA: Weryfikacja schematu i podpisu HMAC-SHA256
+    alt Poprawny podpis HMAC
+        QA->>ST: Zapis audytu -> audit-logs/{id}.audit.json
+        QA->>AI: INFO audit.recorded
+    else Sfałszowany podpis lub zly JSON
+        QA->>AI: ERROR queue.signature_invalid / queue.payload_invalid
+        QA-->>ST: Wyjatek -> po 3 probach document-processing-poison
+    end
